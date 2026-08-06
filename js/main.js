@@ -1,7 +1,20 @@
 /* Chandramouli Vidyasaghar — Wildlife Photography
    Shared site behaviour: preloader, nav, hero slideshow, reveal-on-scroll, lightbox */
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", initAll);
+
+// Some navigations (browser back/forward-cache restores, prerendered or
+// instant-preview page activations) do not fire DOMContentLoaded again,
+// and can leave content that depends on IntersectionObserver ("reveal"
+// fade-ins, e.g. the Shop gallery cards) stuck invisible even though the
+// page is fully loaded and interactive. Re-running the reveal check on
+// every "pageshow" (which fires in all of these cases, including normal
+// loads) guarantees nothing stays hidden without needing a manual refresh.
+window.addEventListener("pageshow", () => {
+  initReveal();
+});
+
+function initAll() {
   initPreloader();
   initHeader();
   initNavToggle();
@@ -9,7 +22,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initReveal();
   initLightbox();
   initSizeSelectors();
-});
+}
 
 /* ---------------- Preloader ---------------- */
 function initPreloader() {
@@ -81,16 +94,21 @@ function initReveal() {
   const items = document.querySelectorAll(".reveal");
   if (!items.length) return;
 
+  const reveal = (el) => el.classList.add("in-view");
+
   if (!("IntersectionObserver" in window)) {
-    items.forEach((el) => el.classList.add("in-view"));
+    items.forEach(reveal);
     return;
   }
 
+  // Re-running this function (e.g. from the "pageshow" handler) is safe:
+  // items already marked "in-view" are simply skipped, and observing an
+  // already-observed element again is a harmless no-op for the browser.
   const io = new IntersectionObserver(
     (entries) => {
       entries.forEach((entry) => {
         if (entry.isIntersecting) {
-          entry.target.classList.add("in-view");
+          reveal(entry.target);
           io.unobserve(entry.target);
         }
       });
@@ -98,7 +116,27 @@ function initReveal() {
     { threshold: 0.15, rootMargin: "0px 0px -60px 0px" }
   );
 
-  items.forEach((el) => io.observe(el));
+  items.forEach((el) => {
+    if (!el.classList.contains("in-view")) io.observe(el);
+  });
+
+  // Safety net: if an element is already sitting in (or near) the visible
+  // viewport but the observer's first callback was missed or delayed —
+  // which can happen on back/forward-cache restores or prerendered page
+  // activations — reveal it directly instead of leaving it invisible.
+  const sweep = () => {
+    items.forEach((el) => {
+      if (el.classList.contains("in-view")) return;
+      const rect = el.getBoundingClientRect();
+      const nearViewport = rect.top < window.innerHeight + 200 && rect.bottom > -200;
+      if (nearViewport) {
+        reveal(el);
+        io.unobserve(el);
+      }
+    });
+  };
+  requestAnimationFrame(sweep);
+  setTimeout(sweep, 350);
 }
 
 /* ---------------- Lightbox ----------------
