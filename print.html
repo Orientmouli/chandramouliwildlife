@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Fine Art Print — Chandramouli Vidyasaghar</title>
+<meta name="description" content="Museum-quality wildlife photography fine art print. Choose your size and material.">
+<link rel="preload" as="style" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500&family=Manrope:wght@300;400;500;600;700&display=swap" onload="this.onload=null;this.rel='stylesheet'">
+<noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500&family=Manrope:wght@300;400;500;600;700&display=swap"></noscript>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header class="site-header">
+  <div class="container">
+    <a href="index.html" class="logo">Chandramouli <span>Vidyasaghar</span></a>
+    <nav class="main-nav">
+      <a href="index.html">Home</a>
+      <a href="about.html">About</a>
+      <a href="portfolio.html">Portfolio</a>
+      <a href="stories.html">Stories</a>
+      <a href="shop.html" class="active">Shop Prints</a>
+      <a href="beyond.html">Beyond the Lens</a>
+      <a href="contact.html">Contact</a>
+    </nav>
+    <button class="nav-toggle" aria-label="Menu"><span></span><span></span><span></span></button>
+  </div>
+</header>
+
+<main>
+  <div class="container print-detail reveal">
+    <div class="frame">
+      <img id="print-image" src="images/shop/print-001.jpg" alt="Fine art print" loading="eager">
+    </div>
+
+    <div class="print-info">
+      <div class="eyebrow">Fine Art Print</div>
+      <h1 id="print-title">Print</h1>
+      <div id="print-number" class="loc" style="margin-bottom:1.6rem;"></div>
+
+      <div class="eyebrow" style="margin-bottom:0.8rem;">Select Size</div>
+      <div class="size-select" role="group" aria-label="Print size">
+        <button type="button" class="active" data-size="16 × 20 in">16 × 20 in</button>
+        <button type="button" data-size="24 × 36 in">24 × 36 in</button>
+        <button type="button" data-size="30 × 45 in">30 × 45 in</button>
+      </div>
+
+      <div class="eyebrow" style="margin-bottom:0.8rem;">Select Material</div>
+      <div class="size-select" id="material-select" role="group" aria-label="Print material">
+        <button type="button" class="active" data-material="Fine Art Paper">Fine Art Paper</button>
+        <button type="button" data-material="Fine Art Canvas">Fine Art Canvas</button>
+        <button type="button" data-material="Digital Print">Digital</button>
+      </div>
+
+      <a id="purchase-cta" class="btn btn-solid" href="#" style="width:100%;justify-content:center;margin-top:1rem;">
+        Enquire About This Print
+      </a>
+
+      <p class="note-authenticity">
+        Worldwide shipping, carefully packaged. Reply to your enquiry email with your preferred size and material, and we'll confirm pricing and delivery.
+      </p>
+    </div>
+  </div>
+
+  <div class="container section-pad">
+    <a href="shop.html" class="btn btn-ghost">← Back to the Gallery</a>
+  </div>
+</main>
+
+<footer class="site-footer">
+  <div class="container">
+    <div class="footer-top">
+      <nav class="footer-nav">
+        <a href="about.html">About</a>
+        <a href="portfolio.html">Portfolio</a>
+        <a href="stories.html">Stories</a>
+        <a href="shop.html">Shop Prints</a>
+        <a href="beyond.html">Beyond the Lens</a>
+        <a href="contact.html">Contact</a>
+      </nav>
+      <div class="footer-social">
+        <a href="http://www.instagram.com/mouli.vc" target="_blank" rel="noopener">Instagram</a>
+        <a href="mailto:moulie666@gmail.com">Email</a>
+      </div>
+    </div>
+    <hr class="rule">
+    <div class="footer-bottom" style="margin-top:1.4rem;">
+      <span>© <span id="year"></span> Chandramouli Vidyasaghar. All photographs reserved.</span>
+      <span>Sivakasi, Tamil Nadu, India</span>
+    </div>
+  </div>
+</footer>
+
+<script>document.getElementById('year').textContent = new Date().getFullYear();</script>
+<script src="js/prints-data.js"></script>
+<script src="js/main.js"></script>
+<script src="js/print-detail.js"></script>
+</body>
+</html>
