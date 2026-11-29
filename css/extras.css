@@ -1,0 +1,108 @@
+/* ==========================================================================
+   Extras: motion, sound button, entry screen, live Stories, Calendars page.
+   Loaded after style.css; nothing here changes the existing layout.
+   ========================================================================== */
+
+/* ---------- Scroll progress ---------- */
+.scroll-progress {
+  position: fixed; top: 0; left: 0; right: 0; height: 2px; z-index: 1000;
+  background: var(--gold); transform: scaleX(0); transform-origin: 0 50%;
+  pointer-events: none;
+}
+
+/* ---------- Home hero ---------- */
+/* A slower, deeper push-in on each slide. */
+.hero-slide { transform: scale(1.16); transition: opacity 2.2s ease, transform 12s linear; will-change: transform, opacity; }
+.hero-slide.active { transform: scale(1); }
+.hero-dust { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+
+/* The title sequence plays once, as the entry screen lifts (pure CSS, so it needs no script). */
+#preloader:not(.loaded) ~ .hero .hero-content > * { opacity: 0; }
+#preloader.loaded ~ .hero .hero-content > * { animation: heroRise 1.3s var(--ease) both; }
+#preloader.loaded ~ .hero .hero-content > :nth-child(2) { animation-delay: 0.18s; }
+#preloader.loaded ~ .hero .hero-content > :nth-child(3) { animation-delay: 0.42s; }
+@keyframes heroRise { from { opacity: 0; transform: translateY(26px); } to { opacity: 1; transform: none; } }
+.hero-content { will-change: transform, opacity; }
+
+/* ---------- Staggered reveals (classes are added by js/fx.js) ---------- */
+.reveal.in-view .stg { animation: stgRise 0.9s var(--ease) both; animation-delay: calc(var(--i, 0) * 70ms); }
+@keyframes stgRise { from { opacity: 0; transform: translateY(22px); } to { opacity: 1; transform: none; } }
+
+/* ---------- Photos fade in as they load ---------- */
+img.fx-img { opacity: 0; transition: opacity 0.9s ease; }
+img.fx-img.fx-loaded { opacity: 1; }
+.intro-strip { overflow: hidden; }
+.intro-strip img { will-change: transform; }
+
+/* ---------- Entry screen: sound choice ---------- */
+.enter-choice {
+  margin-top: 2rem; display: flex; gap: 0.8rem; justify-content: center; flex-wrap: wrap;
+  animation: heroRise 1s var(--ease) both;
+}
+.enter-btn {
+  min-height: 48px; padding: 0 1.5rem; border: 1px solid var(--gold-soft); color: var(--ivory);
+  font-size: 0.78rem; letter-spacing: 0.18em; text-transform: uppercase; background: rgba(23, 23, 23, 0.55);
+  transition: background 0.4s var(--ease), color 0.4s var(--ease), border-color 0.4s var(--ease);
+}
+.enter-btn:hover, .enter-btn:focus-visible { border-color: var(--gold); color: var(--ivory); background: rgba(201, 169, 106, 0.18); }
+.enter-btn.primary { background: var(--gold); border-color: var(--gold); color: var(--charcoal); }
+.enter-btn.primary:hover { background: transparent; color: var(--ivory); }
+/* The preloader also carries the generic .reveal class; keep it fully visible while the visitor chooses. */
+#preloader.ask { opacity: 1; transform: none; cursor: default; }
+#preloader.ask.loaded { opacity: 0; }
+#preloader.ask .preloader-ring { display: none; }
+
+/* ---------- Sound button ---------- */
+.sound-btn {
+  position: fixed; right: 16px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 900;
+  height: 46px; min-width: 46px; padding: 0 13px; display: inline-flex; align-items: center; gap: 8px;
+  border-radius: 99px; border: 1px solid var(--gold-soft); color: var(--gold);
+  background: rgba(23, 23, 23, 0.78); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  transition: border-color 0.3s var(--ease), color 0.3s var(--ease);
+}
+.sound-btn:hover { border-color: var(--gold); color: var(--ivory); }
+.sound-btn .sound-hint { font-size: 0.74rem; letter-spacing: 0.06em; color: var(--ivory); white-space: nowrap; }
+.sound-btn .sound-hint:empty { display: none; }
+.sound-btn[data-state="tap"] { animation: soundPulse 2.4s ease-in-out infinite; }
+@keyframes soundPulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(201, 169, 106, 0.45); } 50% { box-shadow: 0 0 0 10px rgba(201, 169, 106, 0); } }
+
+/* ---------- Print page text from the dashboard ---------- */
+.print-text { margin: 0 0 1.6rem; }
+.print-text p { color: var(--ivory-dim); line-height: 1.75; }
+.print-text p.lede { color: var(--ivory); }
+
+/* ---------- Stories (from the dashboard) ---------- */
+.stories-list { display: grid; gap: clamp(2.5rem, 6vw, 4.5rem); max-width: 760px; margin: 0 auto; }
+.story img { width: 100%; margin-bottom: 1.4rem; }
+.story h2 { font-family: var(--font-display); font-weight: 400; font-size: clamp(1.6rem, 3.6vw, 2.3rem); line-height: 1.2; }
+.story .loc { color: var(--ivory-dim); font-size: 0.85rem; margin: 0.5rem 0 1rem; }
+.story details { margin-top: 1.2rem; }
+.story summary { cursor: pointer; color: var(--gold); padding: 0.5rem 0; }
+.story details p { margin-top: 1rem; color: var(--ivory-dim); line-height: 1.8; max-width: 66ch; }
+
+/* ---------- Calendars page ---------- */
+.cal-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: clamp(1.5rem, 4vw, 3rem); }
+@media (max-width: 820px) { .cal-grid { grid-template-columns: 1fr; } }
+.cal-card { border: 1px solid var(--charcoal-line); background: var(--charcoal-raised); padding: clamp(1.2rem, 3vw, 2rem); display: flex; flex-direction: column; gap: 1rem; }
+.cal-frame {
+  aspect-ratio: 4 / 3; background: #121211; border: 1px dashed var(--charcoal-line);
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  color: var(--ivory-dim); font-size: 0.9rem; padding: 1rem; overflow: hidden;
+}
+.cal-frame img { width: 100%; height: 100%; object-fit: contain; }
+.cal-card.is-live .cal-frame { border-style: solid; }
+.cal-card h2 { font-family: var(--font-display); font-weight: 400; font-size: 1.6rem; }
+.cal-meta { color: var(--ivory-dim); font-size: 0.9rem; }
+.cal-price { color: var(--gold); letter-spacing: 0.04em; }
+.cal-desc { color: var(--ivory-dim); line-height: 1.7; }
+.cal-soon { color: var(--ivory-dim); }
+[hidden] { display: none !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .hero-slide { transform: none; }
+  #preloader:not(.loaded) ~ .hero .hero-content > * { opacity: 1; }
+  .sound-btn[data-state="tap"] { animation: none; }
+}
+
+/* Darker photo behind the entry choice so the words stay readable. */
+#preloader.ask .preloader-frame { filter: grayscale(15%) brightness(0.55); }

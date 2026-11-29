@@ -1,0 +1,10 @@
+src
+schema
+wrangler.jsonc
+README.md
+.dev.vars
+.assetsignore
+node_modules
+package.json
+package-lock.json
+.wrangler

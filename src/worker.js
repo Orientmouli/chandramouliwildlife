@@ -1,0 +1,472 @@
+/* Chandramouli Vidyasaghar — Wildlife Photography
+   Cloudflare Worker: public content API, admin API (protected by Cloudflare Access),
+   photo storage in R2 served from /media/*. Everything else is served as static files. */
+
+const COLLECTIONS = ["big-cats", "elephants", "birds", "landscapes", "black-collection", "award-winning"];
+const PRINT_STATUS = ["pending", "published", "hidden"];
+const GENERIC_STATUS = ["draft", "published", "hidden"];
+const SETTING_KEYS = ["sound_default", "particles", "sound_key"];
+const MAX_IMAGE = 12 * 1024 * 1024;
+const MAX_SOUND = 10 * 1024 * 1024;
+const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
+const SOUND_TYPES = { "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/aac": "aac" };
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json; charset=utf-8", ...headers },
+  });
+const fail = (status, error) => json({ error }, status, { "cache-control": "no-store" });
+const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n));
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    try {
+      if (path.startsWith("/media/")) return media(request, env, decodeURIComponent(path.slice(7)));
+      if (path === "/admin" || path.startsWith("/admin/")) {
+        const who = await authenticate(request, env);
+        if (!who.ok) return new Response("Not authorised", { status: who.status, headers: { "cache-control": "no-store" } });
+        const res = await env.ASSETS.fetch(request);
+        const out = new Response(res.body, res);
+        out.headers.set("cache-control", "no-store");
+        out.headers.set("x-robots-tag", "noindex, nofollow");
+        return out;
+      }
+      if (path.startsWith("/api/admin/")) return admin(request, env, url);
+      if (path.startsWith("/api/")) return publicApi(request, env, url);
+      return env.ASSETS.fetch(request);
+    } catch (err) {
+      console.error(err && err.stack ? err.stack : err);
+      return fail(500, "Something went wrong on the server.");
+    }
+  },
+};
+
+/* ------------------------------------------------------------------ */
+/* Cloudflare Access login check (fails closed)                        */
+/* ------------------------------------------------------------------ */
+let certCache = { at: 0, keys: null };
+
+const b64urlToBytes = (s) => {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  const bin = atob(s);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+};
+
+async function getCerts(team) {
+  if (certCache.keys && Date.now() - certCache.at < 3600_000) return certCache.keys;
+  const res = await fetch(`https://${team}/cdn-cgi/access/certs`);
+  if (!res.ok) throw new Error("Could not load Access certs");
+  const data = await res.json();
+  certCache = { at: Date.now(), keys: data.keys || [] };
+  return certCache.keys;
+}
+
+async function authenticate(request, env) {
+  const url = new URL(request.url);
+  // Local development only: never active on a real hostname.
+  if (env.DEV_BYPASS === "1" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) {
+    return { ok: true, email: env.ADMIN_EMAIL };
+  }
+  const team = (env.ACCESS_TEAM_DOMAIN || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const aud = env.ACCESS_AUD;
+  if (!team || !aud || !env.ADMIN_EMAIL) return { ok: false, status: 503 };
+
+  let token = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (!token) {
+    const m = (request.headers.get("Cookie") || "").match(/(?:^|;\s*)CF_Authorization=([^;]+)/);
+    token = m && m[1];
+  }
+  if (!token) return { ok: false, status: 401 };
+
+  try {
+    const [h, p, s] = token.split(".");
+    const header = JSON.parse(new TextDecoder().decode(b64urlToBytes(h)));
+    const payload = JSON.parse(new TextDecoder().decode(b64urlToBytes(p)));
+    if (header.alg !== "RS256") return { ok: false, status: 401 };
+
+    let keys = await getCerts(team);
+    let jwk = keys.find((k) => k.kid === header.kid);
+    if (!jwk) {
+      certCache.at = 0; // key rotation: refetch once
+      keys = await getCerts(team);
+      jwk = keys.find((k) => k.kid === header.kid);
+    }
+    if (!jwk) return { ok: false, status: 401 };
+
+    const key = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+    const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, b64urlToBytes(s), new TextEncoder().encode(`${h}.${p}`));
+    if (!valid) return { ok: false, status: 401 };
+
+    const now = Math.floor(Date.now() / 1000);
+    const audOk = Array.isArray(payload.aud) ? payload.aud.includes(aud) : payload.aud === aud;
+    if (!audOk || payload.iss !== `https://${team}` || !payload.exp || payload.exp < now) return { ok: false, status: 401 };
+    const email = String(payload.email || "").toLowerCase();
+    if (email !== env.ADMIN_EMAIL.toLowerCase()) return { ok: false, status: 403 };
+    return { ok: true, email };
+  } catch (e) {
+    return { ok: false, status: 401 };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Media from R2                                                       */
+/* ------------------------------------------------------------------ */
+async function media(request, env, key) {
+  if (!env.PHOTOS) return new Response("Photo storage is not enabled yet.", { status: 404 });
+  if (!key || key.includes("..")) return new Response("Not found", { status: 404 });
+  const obj = await env.PHOTOS.get(key, { range: request.headers });
+  if (!obj) return new Response("Not found", { status: 404 });
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set("etag", obj.httpEtag);
+  headers.set("cache-control", "public, max-age=31536000, immutable");
+  headers.set("accept-ranges", "bytes");
+  let status = 200;
+  if (obj.range && request.headers.get("range")) {
+    status = 206;
+    const { offset = 0, length = obj.size } = obj.range;
+    headers.set("content-range", `bytes ${offset}-${offset + length - 1}/${obj.size}`);
+  }
+  return new Response(request.method === "HEAD" ? null : obj.body, { status, headers });
+}
+
+/* ------------------------------------------------------------------ */
+/* Public API (read only)                                              */
+/* ------------------------------------------------------------------ */
+const mediaUrl = (key) => (!key ? null : key.startsWith("/") ? key : `/media/${key}`);
+const cacheHdr = { "cache-control": "public, max-age=30, s-maxage=30" };
+
+function shapePrint(r) {
+  let sizes = [];
+  try { sizes = JSON.parse(r.sizes || "[]"); } catch (e) {}
+  return {
+    num: r.num, title: r.title, location: r.location, caption: r.caption, story: r.story,
+    sizes, image: mediaUrl(r.image_key), thumb: mediaUrl(r.thumb_key || r.image_key),
+    width: r.width, height: r.height,
+  };
+}
+
+async function publicApi(request, env, url) {
+  if (request.method !== "GET" && request.method !== "HEAD") return fail(405, "Method not allowed");
+  const p = url.pathname;
+  const db = env.DB;
+
+  if (p === "/api/site") {
+    const [s, h] = await Promise.all([
+      db.prepare("SELECT key,value FROM settings").all(),
+      db.prepare("SELECT image_key,alt FROM hero_slides WHERE active=1 ORDER BY sort_order,id").all(),
+    ]);
+    const settings = Object.fromEntries(s.results.map((r) => [r.key, r.value]));
+    return json(
+      {
+        sound_default: settings.sound_default || "on",
+        particles: settings.particles || "on",
+        sound: settings.sound_key ? mediaUrl(settings.sound_key) : null,
+        hero: h.results.map((r) => ({ image: mediaUrl(r.image_key), alt: r.alt })),
+      },
+      200, cacheHdr
+    );
+  }
+  if (p === "/api/prints") {
+    const r = await db.prepare("SELECT * FROM prints WHERE status='published' ORDER BY sort_order,id").all();
+    return json({ prints: r.results.map(shapePrint) }, 200, cacheHdr);
+  }
+  const mg = p.match(/^\/api\/gallery\/([a-z-]+)$/);
+  if (mg) {
+    if (!COLLECTIONS.includes(mg[1])) return fail(404, "Unknown collection");
+    const r = await db.prepare("SELECT * FROM gallery_photos WHERE collection=? AND active=1 ORDER BY sort_order,id").bind(mg[1]).all();
+    return json({ photos: r.results.map((x) => ({ full: mediaUrl(x.image_key), thumb: mediaUrl(x.thumb_key || x.image_key), caption: x.caption })) }, 200, cacheHdr);
+  }
+  if (p === "/api/stories") {
+    const r = await db.prepare("SELECT slug,title,location,summary,body,cover_key,published_on FROM stories WHERE status='published' ORDER BY published_on DESC,id DESC").all();
+    return json({ stories: r.results.map((x) => ({ ...x, cover: mediaUrl(x.cover_key), cover_key: undefined })) }, 200, cacheHdr);
+  }
+  if (p === "/api/calendars") {
+    const r = await db.prepare("SELECT kind,title,description,price_text,size_text,image_key FROM calendars WHERE status='published' ORDER BY sort_order,id").all();
+    return json({ calendars: r.results.map((x) => ({ ...x, image: mediaUrl(x.image_key), image_key: undefined })) }, 200, cacheHdr);
+  }
+  return fail(404, "Not found");
+}
+
+/* ------------------------------------------------------------------ */
+/* Admin API                                                           */
+/* ------------------------------------------------------------------ */
+async function admin(request, env, url) {
+  const who = await authenticate(request, env);
+  if (!who.ok) return fail(who.status, "Not authorised");
+
+  const method = request.method;
+  if (method !== "GET") {
+    // CSRF guard: custom header cannot be sent cross-site without a CORS preflight, which we never allow.
+    if (request.headers.get("x-requested-with") !== "admin") return fail(403, "Bad request origin");
+    const origin = request.headers.get("origin");
+    if (origin && new URL(origin).host !== url.host) return fail(403, "Bad request origin");
+  }
+
+  const p = url.pathname.replace(/^\/api\/admin/, "");
+  const db = env.DB;
+  const body = async () => { try { return await request.json(); } catch (e) { return {}; } };
+
+  if (p === "/me" && method === "GET") {
+    return json({ email: who.email, storage: !!env.PHOTOS }, 200, { "cache-control": "no-store" });
+  }
+
+  /* ---------- upload ---------- */
+  if (p === "/upload" && method === "POST") return upload(request, env, url);
+
+  /* ---------- prints ---------- */
+  if (p === "/prints" && method === "GET") {
+    const r = await db.prepare("SELECT * FROM prints ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, sort_order DESC, id DESC").all();
+    return json({ prints: r.results.map((x) => ({ ...x, image: mediaUrl(x.image_key), thumb: mediaUrl(x.thumb_key || x.image_key) })) }, 200, { "cache-control": "no-store" });
+  }
+  let m = p.match(/^\/prints\/(\d+)$/);
+  if (m) {
+    const id = Number(m[1]);
+    if (method === "PATCH") {
+      const b = await body();
+      const sets = [], vals = [];
+      const f = { title: 160, location: 160, caption: 400, story: 4000 };
+      for (const k of Object.keys(f)) if (k in b) { sets.push(`${k}=?`); vals.push(clip(b[k], f[k]) || null); }
+      if ("sizes" in b) {
+        const arr = Array.isArray(b.sizes) ? b.sizes.map((s) => clip(s, 40)).filter(Boolean).slice(0, 8) : [];
+        sets.push("sizes=?"); vals.push(JSON.stringify(arr));
+      }
+      if ("status" in b) {
+        if (!PRINT_STATUS.includes(b.status)) return fail(400, "Bad status");
+        sets.push("status=?"); vals.push(b.status);
+      }
+      if ("sort_order" in b) { sets.push("sort_order=?"); vals.push(parseInt(b.sort_order, 10) || 0); }
+      if (!sets.length) return fail(400, "Nothing to update");
+      sets.push("updated_at=CURRENT_TIMESTAMP");
+      await db.prepare(`UPDATE prints SET ${sets.join(",")} WHERE id=?`).bind(...vals, id).run();
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      const row = await db.prepare("SELECT image_key,thumb_key FROM prints WHERE id=?").bind(id).first();
+      if (row) await removeKeys(env, [row.image_key, row.thumb_key]);
+      await db.prepare("DELETE FROM prints WHERE id=?").bind(id).run();
+      return json({ ok: true });
+    }
+  }
+
+  /* ---------- hero ---------- */
+  if (p === "/hero" && method === "GET") {
+    const r = await db.prepare("SELECT * FROM hero_slides ORDER BY sort_order,id").all();
+    return json({ slides: r.results.map((x) => ({ ...x, image: mediaUrl(x.image_key) })) }, 200, { "cache-control": "no-store" });
+  }
+  m = p.match(/^\/hero\/(\d+)$/);
+  if (m) {
+    const id = Number(m[1]);
+    if (method === "PATCH") {
+      const b = await body();
+      const sets = [], vals = [];
+      if ("alt" in b) { sets.push("alt=?"); vals.push(clip(b.alt, 200) || null); }
+      if ("active" in b) { sets.push("active=?"); vals.push(b.active ? 1 : 0); }
+      if ("sort_order" in b) { sets.push("sort_order=?"); vals.push(parseInt(b.sort_order, 10) || 0); }
+      if (!sets.length) return fail(400, "Nothing to update");
+      await db.prepare(`UPDATE hero_slides SET ${sets.join(",")} WHERE id=?`).bind(...vals, id).run();
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      const row = await db.prepare("SELECT image_key FROM hero_slides WHERE id=?").bind(id).first();
+      if (row) await removeKeys(env, [row.image_key]);
+      await db.prepare("DELETE FROM hero_slides WHERE id=?").bind(id).run();
+      return json({ ok: true });
+    }
+  }
+
+  /* ---------- gallery ---------- */
+  if (p === "/gallery" && method === "GET") {
+    const c = url.searchParams.get("collection");
+    if (!COLLECTIONS.includes(c)) return fail(400, "Unknown collection");
+    const r = await db.prepare("SELECT * FROM gallery_photos WHERE collection=? ORDER BY sort_order,id").bind(c).all();
+    return json({ photos: r.results.map((x) => ({ ...x, image: mediaUrl(x.image_key), thumb: mediaUrl(x.thumb_key || x.image_key) })) }, 200, { "cache-control": "no-store" });
+  }
+  m = p.match(/^\/gallery\/(\d+)$/);
+  if (m) {
+    const id = Number(m[1]);
+    if (method === "PATCH") {
+      const b = await body();
+      const sets = [], vals = [];
+      if ("caption" in b) { sets.push("caption=?"); vals.push(clip(b.caption, 300) || null); }
+      if ("active" in b) { sets.push("active=?"); vals.push(b.active ? 1 : 0); }
+      if ("sort_order" in b) { sets.push("sort_order=?"); vals.push(parseInt(b.sort_order, 10) || 0); }
+      if (!sets.length) return fail(400, "Nothing to update");
+      await db.prepare(`UPDATE gallery_photos SET ${sets.join(",")} WHERE id=?`).bind(...vals, id).run();
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      const row = await db.prepare("SELECT image_key,thumb_key FROM gallery_photos WHERE id=?").bind(id).first();
+      if (row) await removeKeys(env, [row.image_key, row.thumb_key]);
+      await db.prepare("DELETE FROM gallery_photos WHERE id=?").bind(id).run();
+      return json({ ok: true });
+    }
+  }
+
+  /* ---------- calendars ---------- */
+  if (p === "/calendars" && method === "GET") {
+    const r = await db.prepare("SELECT * FROM calendars ORDER BY sort_order,id").all();
+    return json({ calendars: r.results.map((x) => ({ ...x, image: mediaUrl(x.image_key) })) }, 200, { "cache-control": "no-store" });
+  }
+  m = p.match(/^\/calendars\/(\d+)$/);
+  if (m && method === "PATCH") {
+    const b = await body();
+    const sets = [], vals = [];
+    const f = { title: 160, description: 1500, price_text: 80, size_text: 120 };
+    for (const k of Object.keys(f)) if (k in b) { sets.push(`${k}=?`); vals.push(clip(b[k], f[k]) || null); }
+    if ("status" in b) {
+      if (!GENERIC_STATUS.includes(b.status)) return fail(400, "Bad status");
+      sets.push("status=?"); vals.push(b.status);
+    }
+    if (!sets.length) return fail(400, "Nothing to update");
+    sets.push("updated_at=CURRENT_TIMESTAMP");
+    await db.prepare(`UPDATE calendars SET ${sets.join(",")} WHERE id=?`).bind(...vals, Number(m[1])).run();
+    return json({ ok: true });
+  }
+
+  /* ---------- stories ---------- */
+  if (p === "/stories" && method === "GET") {
+    const r = await db.prepare("SELECT * FROM stories ORDER BY id DESC").all();
+    return json({ stories: r.results.map((x) => ({ ...x, cover: mediaUrl(x.cover_key) })) }, 200, { "cache-control": "no-store" });
+  }
+  if (p === "/stories" && method === "POST") {
+    const b = await body();
+    const title = clip(b.title, 160);
+    if (!title) return fail(400, "A story needs a title");
+    const slug = (title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "story") + "-" + Date.now().toString(36);
+    const r = await db.prepare("INSERT INTO stories(slug,title,location,summary,body,status,published_on) VALUES(?,?,?,?,?,?,date('now'))")
+      .bind(slug, title, clip(b.location, 160), clip(b.summary, 500), clip(b.body, 20000), "draft").run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  m = p.match(/^\/stories\/(\d+)$/);
+  if (m) {
+    const id = Number(m[1]);
+    if (method === "PATCH") {
+      const b = await body();
+      const sets = [], vals = [];
+      const f = { title: 160, location: 160, summary: 500, body: 20000 };
+      for (const k of Object.keys(f)) if (k in b) { sets.push(`${k}=?`); vals.push(clip(b[k], f[k]) || null); }
+      if ("status" in b) {
+        if (!GENERIC_STATUS.includes(b.status)) return fail(400, "Bad status");
+        sets.push("status=?"); vals.push(b.status);
+      }
+      if (!sets.length) return fail(400, "Nothing to update");
+      await db.prepare(`UPDATE stories SET ${sets.join(",")} WHERE id=?`).bind(...vals, id).run();
+      return json({ ok: true });
+    }
+    if (method === "DELETE") {
+      const row = await db.prepare("SELECT cover_key FROM stories WHERE id=?").bind(id).first();
+      if (row) await removeKeys(env, [row.cover_key]);
+      await db.prepare("DELETE FROM stories WHERE id=?").bind(id).run();
+      return json({ ok: true });
+    }
+  }
+
+  /* ---------- settings ---------- */
+  if (p === "/settings" && method === "GET") {
+    const r = await db.prepare("SELECT key,value FROM settings").all();
+    return json({ settings: Object.fromEntries(r.results.map((x) => [x.key, x.value])) }, 200, { "cache-control": "no-store" });
+  }
+  if (p === "/settings" && method === "PUT") {
+    const b = await body();
+    for (const k of Object.keys(b)) {
+      if (!SETTING_KEYS.includes(k)) continue;
+      let v = String(b[k] ?? "");
+      if (k !== "sound_key") v = v === "off" ? "off" : "on";
+      if (k === "sound_key" && v) {
+        if (v.startsWith("/") || v.includes("..") || !v.startsWith("sound/")) return fail(400, "Bad sound file");
+      }
+      await db.prepare("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").bind(k, v).run();
+    }
+    return json({ ok: true });
+  }
+
+  return fail(404, "Not found");
+}
+
+/* Delete uploaded files from R2. Legacy static files (keys starting with "/") are never touched. */
+async function removeKeys(env, keys) {
+  if (!env.PHOTOS) return;
+  const list = keys.filter((k) => k && !k.startsWith("/"));
+  if (list.length) await env.PHOTOS.delete(list);
+}
+
+/* ------------------------------------------------------------------ */
+/* Uploads                                                             */
+/* ------------------------------------------------------------------ */
+const rand = () => Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 8);
+
+async function putFile(env, folder, file, types, max) {
+  const ext = types[file.type];
+  if (!ext) throw new Error("Unsupported file type: " + (file.type || "unknown"));
+  if (file.size > max) throw new Error("File is too large");
+  const key = `${folder}/${rand()}.${ext}`;
+  await env.PHOTOS.put(key, file.stream(), { httpMetadata: { contentType: file.type } });
+  return key;
+}
+
+async function upload(request, env, url) {
+  if (!env.PHOTOS) return fail(503, "Photo storage (R2) is not switched on yet. See the setup steps in README.md.");
+  const kind = url.searchParams.get("kind");
+  const form = await request.formData();
+  const full = form.get("full");
+  const thumb = form.get("thumb");
+  const db = env.DB;
+  if (!(full instanceof File)) return fail(400, "No file received");
+
+  try {
+    if (kind === "sound") {
+      const key = await putFile(env, "sound", full, SOUND_TYPES, MAX_SOUND);
+      return json({ ok: true, key });
+    }
+    const fullKey = await putFile(env, kind === "print" ? "prints" : kind, full, IMAGE_TYPES, MAX_IMAGE);
+    const thumbKey = thumb instanceof File ? await putFile(env, kind === "print" ? "prints" : kind, thumb, IMAGE_TYPES, MAX_IMAGE) : null;
+    const w = parseInt(form.get("width"), 10) || null;
+    const h = parseInt(form.get("height"), 10) || null;
+
+    if (kind === "print") {
+      const last = await db.prepare("SELECT MAX(CAST(num AS INTEGER)) n FROM prints").first();
+      const num = String(((last && last.n) || 0) + 1).padStart(3, "0");
+      const top = await db.prepare("SELECT MAX(sort_order) s FROM prints").first();
+      const r = await db.prepare("INSERT INTO prints(num,sizes,image_key,thumb_key,width,height,status,sort_order) VALUES(?,?,?,?,?,?,'pending',?)")
+        .bind(num, JSON.stringify(["16 × 20 in", "24 × 36 in", "30 × 45 in"]), fullKey, thumbKey, w, h, ((top && top.s) || 0) + 1).run();
+      return json({ ok: true, id: r.meta.last_row_id, num });
+    }
+    if (kind === "hero") {
+      const top = await db.prepare("SELECT MAX(sort_order) s FROM hero_slides").first();
+      await db.prepare("INSERT INTO hero_slides(image_key,sort_order) VALUES(?,?)").bind(fullKey, ((top && top.s) || 0) + 1).run();
+      return json({ ok: true });
+    }
+    if (kind === "gallery") {
+      const c = url.searchParams.get("collection");
+      if (!COLLECTIONS.includes(c)) return fail(400, "Unknown collection");
+      const top = await db.prepare("SELECT MAX(sort_order) s FROM gallery_photos WHERE collection=?").bind(c).first();
+      await db.prepare("INSERT INTO gallery_photos(collection,image_key,thumb_key,caption,sort_order) VALUES(?,?,?,?,?)")
+        .bind(c, fullKey, thumbKey, clip(form.get("caption"), 300), ((top && top.s) || 0) + 1).run();
+      return json({ ok: true });
+    }
+    if (kind === "calendar") {
+      const id = parseInt(url.searchParams.get("id"), 10);
+      if (!id) return fail(400, "Missing calendar id");
+      const old = await db.prepare("SELECT image_key FROM calendars WHERE id=?").bind(id).first();
+      await db.prepare("UPDATE calendars SET image_key=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(fullKey, id).run();
+      if (old) await removeKeys(env, [old.image_key]);
+      return json({ ok: true });
+    }
+    if (kind === "story") {
+      const id = parseInt(url.searchParams.get("id"), 10);
+      if (!id) return fail(400, "Missing story id");
+      await db.prepare("UPDATE stories SET cover_key=? WHERE id=?").bind(fullKey, id).run();
+      return json({ ok: true });
+    }
+    return fail(400, "Unknown upload type");
+  } catch (e) {
+    return fail(400, e.message || "Upload failed");
+  }
+}

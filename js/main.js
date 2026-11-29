@@ -29,10 +29,16 @@ function initPreloader() {
   const pre = document.getElementById("preloader");
   if (!pre) return;
 
+  let started = false;
   const finish = () => {
+    if (started) return;
+    started = true;
     requestAnimationFrame(() => {
       pre.classList.add("reveal");
-      setTimeout(() => pre.classList.add("loaded"), 1500);
+      const lift = (delay) => setTimeout(() => pre.classList.add("loaded"), delay);
+      // js/ambient.js may hold the entry screen open so the visitor can choose sound on or off.
+      if (window.__ambientHold && window.__ambientHold(() => lift(500))) return;
+      lift(1500);
     });
   };
 
@@ -67,26 +73,28 @@ function initNavToggle() {
   });
 }
 
-/* ---------------- Hero slideshow ---------------- */
+/* ---------------- Hero slideshow ----------------
+   Slides and dots are looked up each time, so the dashboard-managed slideshow
+   (js/live.js) can replace them after the page loads. */
 function initHeroSlideshow() {
   const hero = document.querySelector(".hero");
   if (!hero) return;
-  const slides = hero.querySelectorAll(".hero-slide");
-  const dots = hero.querySelectorAll(".hero-dots button");
-  if (!slides.length) return;
-
   let index = 0;
+  const slides = () => hero.querySelectorAll(".hero-slide");
   const show = (i) => {
-    slides.forEach((s, n) => s.classList.toggle("active", n === i));
-    dots.forEach((d, n) => d.classList.toggle("active", n === i));
-    index = i;
+    const s = slides();
+    if (!s.length) return;
+    index = ((i % s.length) + s.length) % s.length;
+    s.forEach((x, n) => x.classList.toggle("active", n === index));
+    hero.querySelectorAll(".hero-dots button").forEach((d, n) => d.classList.toggle("active", n === index));
   };
-
-  dots.forEach((d, n) => d.addEventListener("click", () => show(n)));
-
-  setInterval(() => {
-    show((index + 1) % slides.length);
-  }, 6500);
+  hero.addEventListener("click", (e) => {
+    const dot = e.target.closest(".hero-dots button");
+    if (!dot) return;
+    show(Array.from(hero.querySelectorAll(".hero-dots button")).indexOf(dot));
+  });
+  document.addEventListener("hero:updated", () => { index = 0; });
+  setInterval(() => show(index + 1), 6500);
 }
 
 /* ---------------- Reveal on scroll ---------------- */
@@ -200,14 +208,17 @@ function initLightbox() {
     if (e.key === "ArrowLeft") prev();
   });
 
+  // Delegated click: works for the static figures and for any the dashboard re-renders later.
   galleries.forEach((gallery) => {
-    const figures = Array.from(gallery.querySelectorAll("figure[data-full]"));
-    const items = figures.map((f) => ({
-      full: f.getAttribute("data-full"),
-      caption: f.getAttribute("data-caption") || "",
-    }));
-    figures.forEach((f, i) => {
-      f.addEventListener("click", () => open(items, i));
+    gallery.addEventListener("click", (e) => {
+      const fig = e.target.closest("figure[data-full]");
+      if (!fig || !gallery.contains(fig)) return;
+      const figures = Array.from(gallery.querySelectorAll("figure[data-full]"));
+      const items = figures.map((f) => ({
+        full: f.getAttribute("data-full"),
+        caption: f.getAttribute("data-caption") || "",
+      }));
+      open(items, figures.indexOf(fig));
     });
   });
 }

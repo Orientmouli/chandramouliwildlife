@@ -1,120 +1,108 @@
 # chandramouliwildlife.com
 
-A static, no-build website (plain HTML/CSS/JS). No Node, no npm, no framework —
-just files. Push it to GitHub and deploy on Cloudflare Pages with zero
-configuration (build command: none, output directory: `/`).
+A wildlife photography portfolio and print shop. The pages are plain HTML/CSS/JS.
+A small Cloudflare Worker (`src/worker.js`) adds a phone dashboard at `/admin`,
+a database for the content (Cloudflare D1) and storage for new photos (Cloudflare R2).
 
-## Structure
+Every page still contains its own built-in content, so the public site keeps
+working even if the database is unreachable.
+
+## One-time setup (about 20 minutes, in this order)
+
+### Step 1 — Push to GitHub
+Push these files exactly as you did before. The website works immediately.
+Until steps 2–4 are done, `/admin` simply shows "Not authorised" — that is the
+safe default and nothing is exposed.
+
+The build must use the Worker deploy command (Cloudflare's default for a
+Worker project): `npx wrangler deploy`.
+
+### Step 2 — Switch on photo storage (R2)
+1. Cloudflare dashboard → **R2 Object Storage** → turn it on (Cloudflare asks
+   for a payment method; the free allowance of 10 GB is far more than you need).
+2. Create a bucket named **chandramouliwildlife-photos**.
+3. In `wrangler.jsonc`, remove the two slashes (`//`) in front of the
+   `"r2_buckets"` line, then push to GitHub again.
+   (Or ask Claude to do the bucket and this change for you.)
+
+### Step 3 — Protect the dashboard with your email login (Cloudflare Access)
+1. Cloudflare dashboard → **Zero Trust** (choose the Free plan; pick a team name).
+2. **Access → Applications → Add an application → Self-hosted.**
+3. Name: `Wildlife dashboard`. Add two destinations on `chandramouliwildlife.com`:
+   path `admin*` and path `api/admin*`.
+4. Add a policy: Action **Allow**, Include → **Emails** → your admin email address.
+5. Under login methods keep **One-time PIN** switched on.
+6. Save. Then open the application and copy its **Application Audience (AUD) Tag**.
+   Also note your team domain, which looks like `yourteam.cloudflareaccess.com`.
+
+### Step 4 — Give the Worker those two values
+Workers & Pages → `chandramouliwildlife` → **Settings → Variables and secrets** → add:
+
+| Name | Value |
+| --- | --- |
+| `ACCESS_TEAM_DOMAIN` | `yourteam.cloudflareaccess.com` |
+| `ACCESS_AUD` | the AUD tag you copied |
+
+The Worker checks the login itself as well, so even if the Access rule were
+removed by mistake, `/admin` stays locked. If either value is missing, it stays locked.
+
+### Step 5 — Open the dashboard
+On your phone open `chandramouliwildlife.com/admin`, enter your email, type the
+code Cloudflare sends you, and you are in. Use your browser's
+**Add to Home Screen** to keep it like an app.
+
+## Adding a new print (your routine)
+
+1. Dashboard → **Prints → Upload print photos**. Pick one or many photos. The
+   phone shrinks them to web size first, so uploads are quick on mobile data.
+2. The new prints appear under **Waiting for details** and are *not* on the website yet.
+3. Send the same photo to Claude in chat with the place and the animal (if you
+   know them). Claude writes the title, caption, story and sizes, and sets the
+   print live. Claude only writes facts you provide and never invents locations.
+4. You can edit anything yourself later: Prints → tap a print.
+
+## What the dashboard controls
+
+- **Prints** — upload, title, location, caption, story, sizes, live / hidden, delete, "show first in shop".
+- **Photos** — add, caption, hide or delete photos in each portfolio collection.
+- **Home** — the big slideshow photos at the top of the home page.
+- **Calendar** — the 2027 table and wall calendar (title, description, price, size, photo, "coming soon" or live).
+- **Stories** — write stories and publish them on the Stories page.
+- **Settings** — turn nature sound and golden dust on or off; add your own sound file.
+
+## Sound and animation
+
+- The nature ambience (wind, crickets, birdsong) is generated in the browser: nothing to
+  download. Visitors choose "Enter with sound" or "Enter quietly" on the home page and can
+  switch it any time with the speaker button (bottom right).
+- Phones only allow sound after a tap, so it never starts by itself. When a visitor moves
+  to another page the sound restarts; on some phones it needs one tap to resume.
+- To use your own recording instead: Settings → **Add my own sound** (MP3, under 10 MB).
+- Motion is switched off automatically for visitors who ask their device for reduced
+  motion, and the heavier effects are skipped on data-saver and low-power devices.
+
+## Files
 
 ```
-index.html                Home — rotating hero, "The Work" intro, collection tiles
-about.html                Biography
-portfolio.html            Overview of all 6 collections
-big-cats.html              }
-elephants.html              }  Gallery pages, one per collection —
-birds.html                   }  each uses the reusable .gallery + lightbox
-landscapes.html              }  pattern from js/main.js
-black-collection.html       }
-award-winning.html          }
-stories.html               Placeholder page ("LOADING…") until stories are ready
-shop.html                  Fine art print gallery — auto-generated grid of every print
-print.html                 SINGLE reusable print detail template (see below)
-beyond.html                Beyond the Lens
-contact.html               Contact page
-
-css/style.css              All styles — colour & type tokens at the top
-js/main.js                 Preloader, nav, hero slideshow, reveal-on-scroll, lightbox
-js/prints-data.js          The full print catalog (number, filename, title)
-js/print-detail.js         Reads ?id= from the URL and fills in print.html
-
-images/                    Your photographs, organised by collection
-images/thumbs/             Smaller, compressed copies used in grids (auto-generated)
-images/shop/                Full-size images for every numbered print
-images/thumbs/shop/         Thumbnails for the shop grid
+wrangler.jsonc            Worker settings (database, photo storage, static files)
+.assetsignore             Keeps source/config files out of the public website
+src/worker.js             The Worker: public content API, dashboard API, login check, photos
+schema/schema.sql         Database tables (already created in your D1 database)
+schema/seed.sql           Starting content copied from the original site (already applied)
+admin/                    The phone dashboard (index.html, admin.css, admin.js)
+js/live.js                Fills Shop, galleries, home slideshow, Stories, Calendars from the database
+js/ambient.js             Nature sound and the "Enter with sound" choice
+js/fx.js                  Scroll line, parallax, golden dust, fade-ins
+css/extras.css            Styles for the above, the Calendars page and live Stories
+calendars.html            2027 Table and Wall calendars page
+js/main.js                Preloader, nav, hero slideshow, reveal-on-scroll, lightbox
+js/prints-data.js         The original 65-print list (fallback if the database is unreachable)
+js/print-detail.js        Fills print.html from the database, or from the fallback list
+images/                   Original photographs (new uploads live in R2, not in GitHub)
 ```
 
-## How the Shop works
+## Safety notes
 
-There is only **one** print page file, `print.html`. Every card in
-`shop.html` links to it with a different number, e.g. `print.html?id=014`.
-When that page loads, `js/print-detail.js` looks up `014` inside
-`js/prints-data.js`, and fills in the correct image, title, and mailto
-enquiry link. This means adding, renumbering, or retitling prints never
-requires touching HTML — it's all in one data file.
-
-### Adding or retitling a print
-
-Open `js/prints-data.js`. Each entry looks like:
-
-```js
-{ "num": "014", "file": "print-014.jpg", "title": "Bound by the Chase" }
-```
-
-- To add a **title** to a currently-untitled print, just set `"title"` to
-  a string (leave it `null` to keep it untitled — it will show as
-  "Print No. 0XX" instead).
-- To add a **brand-new print**, drop a new full-size image into
-  `images/shop/` and a matching thumbnail into `images/thumbs/shop/`, then
-  add a new entry to the array and a matching card to `shop.html`'s
-  `.print-grid`.
-
-### Print page fields
-
-Each print page currently shows: the image, title, print number, a size
-selector (16×20 / 24×36 / 30×45), a material selector (Fine Art Paper /
-Fine Art Canvas / Digital), and an **Enquire About This Print** button.
-That button opens a pre-filled `mailto:moulie666@gmail.com` with the
-print title, number, chosen size and chosen material in the body — there
-is no separate payment flow yet.
-
-## Enabling online payments later
-
-On `print.html`, the enquiry button has `id="purchase-cta"`. When you're
-ready for Stripe, Razorpay, or PayPal:
-
-- Replace the button/its click handler in `js/print-detail.js`
-  (`updateCta()` function) with your provider's checkout call, using the
-  selected `size` and `material` variables already tracked there.
-
-No HTML changes are required — every print page is the same file.
-
-## Replacing photographs elsewhere on the site
-
-Every portfolio image lives in a folder named after its collection, e.g.:
-
-```
-images/big-cats/bigcat01.jpg ... bigcat12.jpg
-images/elephants/elephant01.jpg ... elephant04.jpg
-images/birds/bird01.jpg ... bird06.jpg
-images/landscapes/landscape01.jpg ... landscape09.jpg
-images/black-collection/black01.jpg ... black05.jpg
-images/award-winning/award01.jpg ... award05.jpg
-images/hero/hero1.jpg ... hero4.jpg
-images/home/the-work.jpg          "The Work" section on the homepage
-images/beyond/beyond-the-lens.jpg  Director card (links to theorient.in)
-images/beyond/cyclist.jpg          Cyclist card
-images/about/portrait.jpg
-```
-
-To swap a photo, replace the file with the exact same filename — no HTML
-edits needed. Every full-size photo has a matching, smaller copy inside
-`images/thumbs/...` (same filename) used in grids for speed. If you add a
-genuinely new photo, add one `<figure>` in the matching gallery page and
-a same-named thumbnail.
-
-## Deploying
-
-1. Push this folder to a GitHub repository.
-2. In Cloudflare Pages: "Create a project" → connect the repo.
-3. Build command: leave blank. Output directory: `/` (repo root).
-4. Add the custom domain `www.chandramouliwildlife.com` once deployed.
-
-## Notes
-
-- Instagram: http://www.instagram.com/mouli.vc — Email: moulie666@gmail.com
-  (both live in every page footer plus the Contact page).
-- Fonts: Fraunces (headings) + Manrope (body), loaded from Google Fonts.
-- Colours, spacing and type scale are CSS custom properties at the top of
-  `css/style.css` — change once, applies sitewide.
-- All images use native lazy loading (`loading="lazy"`).
-- Motion respects `prefers-reduced-motion`.
+- Do not put real values in `.dev.vars`, and never commit that file. It is only for testing on a laptop.
+- Photos you upload through the dashboard live in R2, not in GitHub. The original photos stay in `images/`.
+- Deleting a print in the dashboard deletes its uploaded photo for good.

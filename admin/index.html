@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#171717">
+<title>Dashboard — Chandramouli Wildlife</title>
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">Chandramouli <span>Dashboard</span></div>
+  <a class="viewsite" href="/" target="_blank" rel="noopener">View site</a>
+</header>
+
+<div id="banner" class="banner" hidden></div>
+
+<main id="view" aria-live="polite"></main>
+
+<nav class="tabs" id="tabs" aria-label="Dashboard sections">
+  <button data-tab="prints" class="on">Prints</button>
+  <button data-tab="photos">Photos</button>
+  <button data-tab="home">Home</button>
+  <button data-tab="calendar">Calendar</button>
+  <button data-tab="stories">Stories</button>
+  <button data-tab="settings">Settings</button>
+</nav>
+
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-card" role="dialog" aria-modal="true">
+    <div id="sheet-body"></div>
+  </div>
+</div>
+<div id="toast" class="toast" hidden></div>
+<script src="admin.js"></script>
+</body>
+</html>

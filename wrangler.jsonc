@@ -1,0 +1,22 @@
+{
+  "name": "chandramouliwildlife",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-11-01",
+  "keep_vars": true,
+  "assets": {
+    "directory": "./",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/media/*", "/admin", "/admin/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chandramouliwildlife-db",
+      "database_id": "2449ef87-6c83-41d2-b82c-831066c0ccac"
+    }
+  ],
+  // PHOTO STORAGE: switch on R2 in the Cloudflare dashboard, create a bucket named
+  // chandramouliwildlife-photos, then remove the two slashes at the start of the lines below.
+  // "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "chandramouliwildlife-photos" }],
+  "vars": { "ADMIN_EMAIL": "moulie666@gmail.com" }
+}
