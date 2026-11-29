@@ -15,8 +15,6 @@
       "database_id": "2449ef87-6c83-41d2-b82c-831066c0ccac"
     }
   ],
-  // PHOTO STORAGE: switch on R2 in the Cloudflare dashboard, create a bucket named
-  // chandramouliwildlife-photos, then remove the two slashes at the start of the lines below.
-  // "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "chandramouliwildlife-photos" }],
+  // Photos and sound uploaded from the dashboard are stored in the D1 database above (no extra service needed).
   "vars": { "ADMIN_EMAIL": "moulie666@gmail.com" }
 }

@@ -1,13 +1,14 @@
 /* Chandramouli Vidyasaghar — Wildlife Photography
    Cloudflare Worker: public content API, admin API (protected by Cloudflare Access),
-   photo storage in R2 served from /media/*. Everything else is served as static files. */
+   photo storage in the D1 database served from /media/*. Everything else is served as static files. */
 
 const COLLECTIONS = ["big-cats", "elephants", "birds", "landscapes", "black-collection", "award-winning"];
 const PRINT_STATUS = ["pending", "published", "hidden"];
 const GENERIC_STATUS = ["draft", "published", "hidden"];
 const SETTING_KEYS = ["sound_default", "particles", "sound_key"];
-const MAX_IMAGE = 12 * 1024 * 1024;
-const MAX_SOUND = 10 * 1024 * 1024;
+const MAX_IMAGE = 4 * 1024 * 1024;   // the dashboard shrinks photos to about 1 MB before upload
+const MAX_SOUND = 5 * 1024 * 1024;
+const CHUNK = 256 * 1024;            // photos are stored in the database in pieces of this size
 const IMAGE_TYPES = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp" };
 const SOUND_TYPES = { "audio/mpeg": "mp3", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/aac": "aac" };
 
@@ -20,11 +21,11 @@ const fail = (status, error) => json({ error }, status, { "cache-control": "no-s
 const clip = (v, n) => (v == null ? null : String(v).trim().slice(0, n));
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     try {
-      if (path.startsWith("/media/")) return media(request, env, decodeURIComponent(path.slice(7)));
+      if (path.startsWith("/media/")) return media(request, env, ctx, decodeURIComponent(path.slice(7)));
       if (path === "/admin" || path.startsWith("/admin/")) {
         const who = await authenticate(request, env);
         if (!who.ok) return new Response("Not authorised", { status: who.status, headers: { "cache-control": "no-store" } });
@@ -115,25 +116,57 @@ async function authenticate(request, env) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Media from R2                                                       */
+/* Photos and sound stored in D1 (small pieces, base64), served here    */
 /* ------------------------------------------------------------------ */
-async function media(request, env, key) {
-  if (!env.PHOTOS) return new Response("Photo storage is not enabled yet.", { status: 404 });
+function toB64(u8) {
+  let s = "";
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+function fromB64(b64, out, offset) {
+  const s = atob(b64);
+  for (let i = 0; i < s.length; i++) out[offset + i] = s.charCodeAt(i);
+  return s.length;
+}
+
+async function media(request, env, ctx, key) {
   if (!key || key.includes("..")) return new Response("Not found", { status: 404 });
-  const obj = await env.PHOTOS.get(key, { range: request.headers });
-  if (!obj) return new Response("Not found", { status: 404 });
-  const headers = new Headers();
-  obj.writeHttpMetadata(headers);
-  headers.set("etag", obj.httpEtag);
-  headers.set("cache-control", "public, max-age=31536000, immutable");
-  headers.set("accept-ranges", "bytes");
-  let status = 200;
-  if (obj.range && request.headers.get("range")) {
-    status = 206;
-    const { offset = 0, length = obj.size } = obj.range;
-    headers.set("content-range", `bytes ${offset}-${offset + length - 1}/${obj.size}`);
+  const hasRange = !!request.headers.get("range");
+  const cache = caches.default;
+  if (!hasRange && request.method === "GET") {
+    const hit = await cache.match(request);
+    if (hit) return hit;
   }
-  return new Response(request.method === "HEAD" ? null : obj.body, { status, headers });
+  const meta = await env.DB.prepare("SELECT content_type,size FROM media WHERE key=?").bind(key).first();
+  if (!meta) return new Response("Not found", { status: 404 });
+  const etag = `"${key}"`;
+  const base = {
+    "content-type": meta.content_type,
+    etag,
+    "cache-control": "public, max-age=86400", // a day: deleted photos disappear from caches within a day
+    "accept-ranges": "bytes",
+  };
+  if (request.headers.get("if-none-match") === etag) return new Response(null, { status: 304, headers: base });
+
+  const rows = await env.DB.prepare("SELECT data FROM media_chunks WHERE key=? ORDER BY idx").bind(key).all();
+  const all = new Uint8Array(meta.size);
+  let off = 0;
+  for (const r of rows.results) off += fromB64(r.data, all, off);
+
+  let status = 200, body = all, headers = { ...base };
+  const m = (request.headers.get("range") || "").match(/^bytes=(\d*)-(\d*)$/);
+  if (m && (m[1] || m[2])) {
+    let start = m[1] ? parseInt(m[1], 10) : Math.max(0, meta.size - parseInt(m[2], 10));
+    let end = m[1] && m[2] ? Math.min(parseInt(m[2], 10), meta.size - 1) : meta.size - 1;
+    if (start >= meta.size || start > end) return new Response(null, { status: 416, headers: { "content-range": `bytes */${meta.size}` } });
+    body = all.subarray(start, end + 1);
+    status = 206;
+    headers["content-range"] = `bytes ${start}-${end}/${meta.size}`;
+  }
+  headers["content-length"] = String(body.length);
+  const res = new Response(request.method === "HEAD" ? null : body, { status, headers });
+  if (status === 200 && request.method === "GET") ctx.waitUntil(cache.put(request, res.clone()));
+  return res;
 }
 
 /* ------------------------------------------------------------------ */
@@ -214,7 +247,7 @@ async function admin(request, env, url) {
   const body = async () => { try { return await request.json(); } catch (e) { return {}; } };
 
   if (p === "/me" && method === "GET") {
-    return json({ email: who.email, storage: !!env.PHOTOS }, 200, { "cache-control": "no-store" });
+    return json({ email: who.email, storage: !!env.DB }, 200, { "cache-control": "no-store" });
   }
 
   /* ---------- upload ---------- */
@@ -390,11 +423,15 @@ async function admin(request, env, url) {
   return fail(404, "Not found");
 }
 
-/* Delete uploaded files from R2. Legacy static files (keys starting with "/") are never touched. */
+/* Delete uploaded files from the database. Original site files (keys starting with "/") are never touched. */
 async function removeKeys(env, keys) {
-  if (!env.PHOTOS) return;
   const list = keys.filter((k) => k && !k.startsWith("/"));
-  if (list.length) await env.PHOTOS.delete(list);
+  for (const k of list) {
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM media_chunks WHERE key=?").bind(k),
+      env.DB.prepare("DELETE FROM media WHERE key=?").bind(k),
+    ]);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -407,12 +444,21 @@ async function putFile(env, folder, file, types, max) {
   if (!ext) throw new Error("Unsupported file type: " + (file.type || "unknown"));
   if (file.size > max) throw new Error("File is too large");
   const key = `${folder}/${rand()}.${ext}`;
-  await env.PHOTOS.put(key, file.stream(), { httpMetadata: { contentType: file.type } });
+  const buf = new Uint8Array(await file.arrayBuffer());
+  const pieces = Math.max(1, Math.ceil(buf.length / CHUNK));
+  for (let i = 0; i < pieces; i += 8) {
+    const batch = [];
+    for (let j = i; j < Math.min(pieces, i + 8); j++) {
+      batch.push(env.DB.prepare("INSERT INTO media_chunks(key,idx,data) VALUES(?,?,?)").bind(key, j, toB64(buf.subarray(j * CHUNK, (j + 1) * CHUNK))));
+    }
+    await env.DB.batch(batch);
+  }
+  // The photo only becomes visible once this row exists, so a half-finished upload never shows up.
+  await env.DB.prepare("INSERT INTO media(key,content_type,size) VALUES(?,?,?)").bind(key, file.type, buf.length).run();
   return key;
 }
 
 async function upload(request, env, url) {
-  if (!env.PHOTOS) return fail(503, "Photo storage (R2) is not switched on yet. See the setup steps in README.md.");
   const kind = url.searchParams.get("kind");
   const form = await request.formData();
   const full = form.get("full");

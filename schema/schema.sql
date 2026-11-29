@@ -31,3 +31,9 @@ CREATE TABLE IF NOT EXISTS stories (
   slug TEXT UNIQUE, title TEXT, location TEXT, summary TEXT, body TEXT, cover_key TEXT,
   status TEXT NOT NULL DEFAULT 'draft', published_on TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS media (
+  key TEXT PRIMARY KEY, content_type TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS media_chunks (
+  key TEXT NOT NULL, idx INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (key, idx)
+);

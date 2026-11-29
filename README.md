@@ -2,7 +2,7 @@
 
 A wildlife photography portfolio and print shop. The pages are plain HTML/CSS/JS.
 A small Cloudflare Worker (`src/worker.js`) adds a phone dashboard at `/admin`,
-a database for the content (Cloudflare D1) and storage for new photos (Cloudflare R2).
+a free database (Cloudflare D1) that holds both the content and any photos you upload from the dashboard. No card or extra service is needed.
 
 Every page still contains its own built-in content, so the public site keeps
 working even if the database is unreachable.
@@ -11,21 +11,13 @@ working even if the database is unreachable.
 
 ### Step 1 — Push to GitHub
 Push these files exactly as you did before. The website works immediately.
-Until steps 2–4 are done, `/admin` simply shows "Not authorised" — that is the
+Until steps 2–3 are done, `/admin` simply shows "Not authorised" — that is the
 safe default and nothing is exposed.
 
 The build must use the Worker deploy command (Cloudflare's default for a
 Worker project): `npx wrangler deploy`.
 
-### Step 2 — Switch on photo storage (R2)
-1. Cloudflare dashboard → **R2 Object Storage** → turn it on (Cloudflare asks
-   for a payment method; the free allowance of 10 GB is far more than you need).
-2. Create a bucket named **chandramouliwildlife-photos**.
-3. In `wrangler.jsonc`, remove the two slashes (`//`) in front of the
-   `"r2_buckets"` line, then push to GitHub again.
-   (Or ask Claude to do the bucket and this change for you.)
-
-### Step 3 — Protect the dashboard with your email login (Cloudflare Access)
+### Step 2 — Protect the dashboard with your email login (Cloudflare Access)
 1. Cloudflare dashboard → **Zero Trust** (choose the Free plan; pick a team name).
 2. **Access → Applications → Add an application → Self-hosted.**
 3. Name: `Wildlife dashboard`. Add two destinations on `chandramouliwildlife.com`:
@@ -35,7 +27,7 @@ Worker project): `npx wrangler deploy`.
 6. Save. Then open the application and copy its **Application Audience (AUD) Tag**.
    Also note your team domain, which looks like `yourteam.cloudflareaccess.com`.
 
-### Step 4 — Give the Worker those two values
+### Step 3 — Give the Worker those two values
 Workers & Pages → `chandramouliwildlife` → **Settings → Variables and secrets** → add:
 
 | Name | Value |
@@ -46,7 +38,7 @@ Workers & Pages → `chandramouliwildlife` → **Settings → Variables and secr
 The Worker checks the login itself as well, so even if the Access rule were
 removed by mistake, `/admin` stays locked. If either value is missing, it stays locked.
 
-### Step 5 — Open the dashboard
+### Step 4 — Open the dashboard
 On your phone open `chandramouliwildlife.com/admin`, enter your email, type the
 code Cloudflare sends you, and you are in. Use your browser's
 **Add to Home Screen** to keep it like an app.
@@ -77,14 +69,14 @@ code Cloudflare sends you, and you are in. Use your browser's
   switch it any time with the speaker button (bottom right).
 - Phones only allow sound after a tap, so it never starts by itself. When a visitor moves
   to another page the sound restarts; on some phones it needs one tap to resume.
-- To use your own recording instead: Settings → **Add my own sound** (MP3, under 10 MB).
+- To use your own recording instead: Settings → **Add my own sound** (MP3, under 5 MB).
 - Motion is switched off automatically for visitors who ask their device for reduced
   motion, and the heavier effects are skipped on data-saver and low-power devices.
 
 ## Files
 
 ```
-wrangler.jsonc            Worker settings (database, photo storage, static files)
+wrangler.jsonc            Worker settings (database and static files)
 .assetsignore             Keeps source/config files out of the public website
 src/worker.js             The Worker: public content API, dashboard API, login check, photos
 schema/schema.sql         Database tables (already created in your D1 database)
@@ -98,11 +90,12 @@ calendars.html            2027 Table and Wall calendars page
 js/main.js                Preloader, nav, hero slideshow, reveal-on-scroll, lightbox
 js/prints-data.js         The original 65-print list (fallback if the database is unreachable)
 js/print-detail.js        Fills print.html from the database, or from the fallback list
-images/                   Original photographs (new uploads live in R2, not in GitHub)
+images/                   Original photographs (new uploads live in the database, not in GitHub)
 ```
 
 ## Safety notes
 
 - Do not put real values in `.dev.vars`, and never commit that file. It is only for testing on a laptop.
-- Photos you upload through the dashboard live in R2, not in GitHub. The original photos stay in `images/`.
-- Deleting a print in the dashboard deletes its uploaded photo for good.
+- Photos you upload through the dashboard live in the database, not in GitHub. The original photos stay in `images/`.
+- Each uploaded photo can be up to about 4 MB (the dashboard shrinks them to roughly 1 MB first).
+- Deleting a print in the dashboard deletes its uploaded photo; copies cached by browsers disappear within a day.

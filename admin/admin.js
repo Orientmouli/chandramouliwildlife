@@ -108,7 +108,7 @@
   function banner(html, err) {
     const b = $("#banner");
     if (!html && me.storage === false) {
-      html = ["Photo upload is not switched on yet. Follow the setup steps in README.md (turn on R2 first)."]; err = true;
+      html = ["Photo upload is not available right now."]; err = true;
     }
     if (!html) { b.hidden = true; return; }
     b.className = "banner" + (err ? " err" : ""); b.hidden = false; b.replaceChildren(...html);
@@ -363,7 +363,7 @@
       h("div", { class: "section-label" }, "Your own background sound"),
       h("p", { class: "sub" }, settings.sound_key
         ? "A custom sound is in use. Visitors hear it instead of the built-in ambience."
-        : "The site plays a built-in jungle ambience. To use your own recording, add an MP3 (under 10 MB, a calm loop of 1–3 minutes works best)."),
+        : "The site plays a built-in jungle ambience. To use your own recording, add an MP3 (under 5 MB, a calm loop of 1–3 minutes works best)."),
       h("div", { class: "row" },
         h("button", { class: "btn", onclick: guard(async () => {
           if (!me.storage) return toast("Photo storage is not switched on yet.", true);
