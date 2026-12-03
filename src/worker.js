@@ -26,9 +26,21 @@ export default {
     const path = url.pathname;
     try {
       if (path.startsWith("/media/")) return media(request, env, ctx, decodeURIComponent(path.slice(7)));
+      if (path === "/api/login") return login(request, env, url);
+      if (path === "/api/logout") return logout(request, url);
       if (path === "/admin" || path.startsWith("/admin/")) {
         const who = await authenticate(request, env);
-        if (!who.ok) return new Response("Not authorised", { status: who.status, headers: { "cache-control": "no-store" } });
+        if (!who.ok) {
+          // With a password set up, the sign-in page is the only /admin page a signed-out visitor can see.
+          if (passwordConfigured(env) && ["/admin", "/admin/", "/admin/index.html", "/admin/login.html"].includes(path)) {
+            const page = await env.ASSETS.fetch(new Request(new URL("/admin/login.html", url)));
+            const out = new Response(page.body, { status: 200, headers: page.headers });
+            out.headers.set("cache-control", "no-store");
+            out.headers.set("x-robots-tag", "noindex, nofollow");
+            return out;
+          }
+          return new Response("Not authorised", { status: who.status, headers: { "cache-control": "no-store" } });
+        }
         const res = await env.ASSETS.fetch(request);
         const out = new Response(res.body, res);
         out.headers.set("cache-control", "no-store");
@@ -68,12 +80,7 @@ async function getCerts(team) {
   return certCache.keys;
 }
 
-async function authenticate(request, env) {
-  const url = new URL(request.url);
-  // Local development only: never active on a real hostname.
-  if (env.DEV_BYPASS === "1" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) {
-    return { ok: true, email: env.ADMIN_EMAIL };
-  }
+async function checkAccess(request, env) {
   const team = (env.ACCESS_TEAM_DOMAIN || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
   const aud = env.ACCESS_AUD;
   if (!team || !aud || !env.ADMIN_EMAIL) return { ok: false, status: 503 };
@@ -113,6 +120,103 @@ async function authenticate(request, env) {
   } catch (e) {
     return { ok: false, status: 401 };
   }
+}
+
+async function authenticate(request, env) {
+  const url = new URL(request.url);
+  // Local development only: never active on a real hostname.
+  if (env.DEV_BYPASS === "1" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")) {
+    return { ok: true, email: env.ADMIN_EMAIL, mode: "dev" };
+  }
+  const team = (env.ACCESS_TEAM_DOMAIN || "").trim();
+  const aud = (env.ACCESS_AUD || "").trim();
+  const accessOn = !!(team && aud && env.ADMIN_EMAIL);
+  const passwordOn = passwordConfigured(env);
+  if (!accessOn && !passwordOn) return { ok: false, status: 503 };
+
+  if (accessOn) {
+    const r = await checkAccess(request, env);
+    if (r.ok) return { ...r, mode: "access" };
+    if (!passwordOn) return r;
+  }
+  if (passwordOn && (await checkSession(request, env))) return { ok: true, email: env.ADMIN_EMAIL, mode: "password" };
+  return { ok: false, status: 401 };
+}
+
+/* ------------------------------------------------------------------ */
+/* Password sign-in (optional alternative to Cloudflare Access)        */
+/* The password is a secret named ADMIN_PASSWORD that only you set in  */
+/* the Cloudflare dashboard. Sessions are signed cookies that last 30  */
+/* days; changing the password signs every device out.                 */
+/* ------------------------------------------------------------------ */
+const SESSION_DAYS = 30;
+const COOKIE = "cv_admin";
+const passwordConfigured = (env) => typeof env.ADMIN_PASSWORD === "string" && env.ADMIN_PASSWORD.length >= 10;
+
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+async function sessionKey(env) {
+  const raw = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("cv-admin-session|" + env.ADMIN_PASSWORD));
+  return crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+}
+async function sign(env, text) {
+  return hex(await crypto.subtle.sign("HMAC", await sessionKey(env), new TextEncoder().encode(text)));
+}
+function sameBytes(a, b) {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
+}
+async function checkSession(request, env) {
+  const m = (request.headers.get("Cookie") || "").match(new RegExp("(?:^|;\\s*)" + COOKIE + "=([0-9]+)\\.([0-9a-f]{64})"));
+  if (!m) return false;
+  if (parseInt(m[1], 10) < Math.floor(Date.now() / 1000)) return false;
+  return sameBytes(await sign(env, "admin|" + m[1]), m[2]);
+}
+
+async function login(request, env, url) {
+  if (request.method !== "POST") return fail(405, "Method not allowed");
+  if (request.headers.get("x-requested-with") !== "admin") return fail(403, "Bad request origin");
+  const origin = request.headers.get("origin");
+  if (origin && new URL(origin).host !== url.host) return fail(403, "Bad request origin");
+  if (!passwordConfigured(env)) return fail(503, "Password sign-in is not set up yet.");
+
+  // Slow down guessing: 5 wrong tries per visitor, 40 in total, per 15 minutes.
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown";
+  const now = Math.floor(Date.now() / 1000);
+  await env.DB.prepare("DELETE FROM login_attempts WHERE at < ?").bind(now - 900).run();
+  const mine = await env.DB.prepare("SELECT COUNT(*) n FROM login_attempts WHERE ip=?").bind(ip).first();
+  const all = await env.DB.prepare("SELECT COUNT(*) n FROM login_attempts").first();
+  if (mine.n >= 5 || all.n >= 40) return fail(429, "Too many tries. Please wait 15 minutes and try again.");
+
+  let body = {};
+  try { body = await request.json(); } catch (e) {}
+  const given = String(body.password || "");
+  const a = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(given));
+  const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(env.ADMIN_PASSWORD));
+  const ok = sameBytes(hex(a), hex(b));
+  if (!ok) {
+    await env.DB.prepare("INSERT INTO login_attempts(ip,at) VALUES(?,?)").bind(ip, now).run();
+    return fail(401, "That password is not right.");
+  }
+  const exp = String(now + SESSION_DAYS * 86400);
+  const token = exp + "." + (await sign(env, "admin|" + exp));
+  return json({ ok: true }, 200, {
+    "cache-control": "no-store",
+    "set-cookie": `${COOKIE}=${token}; Max-Age=${SESSION_DAYS * 86400}; Path=/; HttpOnly; Secure; SameSite=Strict`,
+  });
+}
+
+function logout(request, url) {
+  if (request.method !== "POST") return fail(405, "Method not allowed");
+  if (request.headers.get("x-requested-with") !== "admin") return fail(403, "Bad request origin");
+  const origin = request.headers.get("origin");
+  if (origin && new URL(origin).host !== url.host) return fail(403, "Bad request origin");
+  return json({ ok: true }, 200, {
+    "cache-control": "no-store",
+    "set-cookie": `${COOKIE}=; Max-Age=0; Path=/; HttpOnly; Secure; SameSite=Strict`,
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -247,7 +351,7 @@ async function admin(request, env, url) {
   const body = async () => { try { return await request.json(); } catch (e) { return {}; } };
 
   if (p === "/me" && method === "GET") {
-    return json({ email: who.email, storage: !!env.DB }, 200, { "cache-control": "no-store" });
+    return json({ email: who.email, mode: who.mode, storage: !!env.DB }, 200, { "cache-control": "no-store" });
   }
 
   /* ---------- upload ---------- */

@@ -11,37 +11,36 @@ working even if the database is unreachable.
 
 ### Step 1 — Push to GitHub
 Push these files exactly as you did before. The website works immediately.
-Until steps 2–3 are done, `/admin` simply shows "Not authorised" — that is the
+Until step 2 is done, `/admin` simply shows "Not authorised" — that is the
 safe default and nothing is exposed.
 
 The build must use the Worker deploy command (Cloudflare's default for a
 Worker project): `npx wrangler deploy`.
 
-### Step 2 — Protect the dashboard with your email login (Cloudflare Access)
-1. Cloudflare dashboard → **Zero Trust** (choose the Free plan; pick a team name).
-2. **Access → Applications → Add an application → Self-hosted.**
-3. Name: `Wildlife dashboard`. Add two destinations on `chandramouliwildlife.com`:
-   path `admin*` and path `api/admin*`.
-4. Add a policy: Action **Allow**, Include → **Emails** → your admin email address.
-5. Under login methods keep **One-time PIN** switched on.
-6. Save. Then open the application and copy its **Application Audience (AUD) Tag**.
-   Also note your team domain, which looks like `yourteam.cloudflareaccess.com`.
+### Step 2 — Choose how you sign in (pick ONE)
 
-### Step 3 — Give the Worker those two values
-Workers & Pages → `chandramouliwildlife` → **Settings → Variables and secrets** → add:
+**Option A: password (works entirely from your phone, no card, recommended)**
+1. Cloudflare dashboard → Workers & Pages → `chandramouliwildlife` → **Settings → Variables and secrets**.
+2. **Add** → type **Secret** → name `ADMIN_PASSWORD` → value: a password you invent, at least 10 characters
+   (12 or more with letters and numbers is better; do not reuse another password). Save and deploy.
+3. Open `chandramouliwildlife.com/admin`, type the password, and you are in. The phone remembers you for 30 days.
+   After 5 wrong tries from one place, sign-in pauses for 15 minutes. Changing the password signs every device out.
+   A password shorter than 10 characters is ignored and the dashboard stays locked.
 
-| Name | Value |
-| --- | --- |
-| `ACCESS_TEAM_DOMAIN` | `yourteam.cloudflareaccess.com` |
-| `ACCESS_AUD` | the AUD tag you copied |
+**Option B: email code (Cloudflare Zero Trust Access)**
+1. Cloudflare dashboard → **Zero Trust** (Free plan; pick a team name).
+2. **Access → Applications → Add an application → Self-hosted.** Name it `Wildlife dashboard`.
+   Add two destinations on `chandramouliwildlife.com`: path `admin*` and path `api/admin*`.
+3. Add a policy: **Allow**, Include → **Emails** → your admin email address. Keep **One-time PIN** on.
+4. Save, then open the application and copy its **Application Audience (AUD) Tag**. Note your team domain
+   (`yourteam.cloudflareaccess.com`).
+5. In the Worker's Variables and secrets add `ACCESS_TEAM_DOMAIN` (the team domain) and `ACCESS_AUD` (the tag).
 
-The Worker checks the login itself as well, so even if the Access rule were
-removed by mistake, `/admin` stays locked. If either value is missing, it stays locked.
+You can have both set up; either one opens the dashboard. If neither is set, `/admin` stays locked.
 
-### Step 4 — Open the dashboard
-On your phone open `chandramouliwildlife.com/admin`, enter your email, type the
-code Cloudflare sends you, and you are in. Use your browser's
-**Add to Home Screen** to keep it like an app.
+### Step 3 — Open the dashboard
+On your phone open `chandramouliwildlife.com/admin` and sign in. Use your browser's
+**Add to Home Screen** to keep it like an app. A **Sign out** button appears at the top when you used the password.
 
 ## Adding a new print (your routine)
 
@@ -78,10 +77,10 @@ code Cloudflare sends you, and you are in. Use your browser's
 ```
 wrangler.jsonc            Worker settings (database and static files)
 .assetsignore             Keeps source/config files out of the public website
-src/worker.js             The Worker: public content API, dashboard API, login check, photos
+src/worker.js             The Worker: public content API, dashboard API, sign-in (password or Access), photos
 schema/schema.sql         Database tables (already created in your D1 database)
 schema/seed.sql           Starting content copied from the original site (already applied)
-admin/                    The phone dashboard (index.html, admin.css, admin.js)
+admin/                    The phone dashboard (index.html, login.html, admin.css, admin.js)
 js/live.js                Fills Shop, galleries, home slideshow, Stories, Calendars from the database
 js/ambient.js             Nature sound and the "Enter with sound" choice
 js/fx.js                  Scroll line, parallax, golden dust, fade-ins
@@ -95,6 +94,7 @@ images/                   Original photographs (new uploads live in the database
 
 ## Safety notes
 
+- Never put your password in any file or in GitHub; it only goes in Cloudflare as a Secret.
 - Do not put real values in `.dev.vars`, and never commit that file. It is only for testing on a laptop.
 - Photos you upload through the dashboard live in the database, not in GitHub. The original photos stay in `images/`.
 - Each uploaded photo can be up to about 4 MB (the dashboard shrinks them to roughly 1 MB first).

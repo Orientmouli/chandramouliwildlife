@@ -391,6 +391,14 @@
   (async () => {
     try {
       me = await api("GET", "/me");
+      if (me.mode === "password") {
+        const out = $("#signout");
+        out.hidden = false;
+        out.addEventListener("click", async () => {
+          try { await fetch("/api/logout", { method: "POST", credentials: "same-origin", headers: { "X-Requested-With": "admin" } }); } catch (e) {}
+          location.replace("/admin/");
+        });
+      }
     } catch (e) { banner([e.message], true); return; }
     let tab = "prints"; try { tab = sessionStorage.getItem("tab") || "prints"; } catch (e) {}
     go(screens[tab] ? tab : "prints");
